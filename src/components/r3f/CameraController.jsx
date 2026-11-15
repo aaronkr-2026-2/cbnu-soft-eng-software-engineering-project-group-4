@@ -170,10 +170,68 @@ export function CameraController({
       }
     };
 
+    // A11Y-01: Accessible Keyboard 3D Camera Orbit Controls (Dedicated Q/E keys)
+    // Preserves existing Arrow keys strictly for Player movement without input conflict
+    const handleKeyDown = (e) => {
+      if (isDialogOpen || hasModalOpen) return;
+      const target = e.target;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest("input") ||
+          target.closest("textarea") ||
+          target.closest("[contenteditable='true']"))
+      ) {
+        return;
+      }
+
+      const KEY_ROTATE_STEP = 0.08;
+      const angles = cameraAnglesRef.current;
+      let handled = false;
+
+      // Q / KeyQ: Dedicated Orbit Camera Left
+      if (e.key === "q" || e.key === "Q" || e.code === "KeyQ") {
+        angles.theta += KEY_ROTATE_STEP;
+        angles.theta = Math.atan2(Math.sin(angles.theta), Math.cos(angles.theta));
+        handled = true;
+      }
+      // E / KeyE: Dedicated Orbit Camera Right
+      else if (e.key === "e" || e.key === "E" || e.code === "KeyE") {
+        angles.theta -= KEY_ROTATE_STEP;
+        angles.theta = Math.atan2(Math.sin(angles.theta), Math.cos(angles.theta));
+        handled = true;
+      }
+      // PageUp / PageDown: Pitch Camera Up/Down (conflict-free with player movement)
+      else if (e.key === "PageUp") {
+        if (currentLocationRef.current === "outside") {
+          angles.phi = Math.max(GTA_MIN_PHI, angles.phi - KEY_ROTATE_STEP * 0.5);
+        } else {
+          angles.phi = Math.max(0.2, angles.phi - KEY_ROTATE_STEP * 0.5);
+        }
+        handled = true;
+      } else if (e.key === "PageDown") {
+        if (currentLocationRef.current === "outside") {
+          angles.phi = Math.min(GTA_MAX_PHI, angles.phi + KEY_ROTATE_STEP * 0.5);
+        } else {
+          angles.phi = Math.min(Math.PI / 2 - 0.05, angles.phi + KEY_ROTATE_STEP * 0.5);
+        }
+        handled = true;
+      }
+
+      if (handled) {
+        isRecenteringRef.current = false;
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
     window.addEventListener("blur", handleMouseUp);
+    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("touchstart", handleTouchStart, { passive: true });
     window.addEventListener("touchmove", handleTouchMove, { passive: true });
     window.addEventListener("touchend", handleTouchEnd, { passive: true });
@@ -184,6 +242,7 @@ export function CameraController({
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
       window.removeEventListener("blur", handleMouseUp);
+      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("touchstart", handleTouchStart);
       window.removeEventListener("touchmove", handleTouchMove);
       window.removeEventListener("touchend", handleTouchEnd);

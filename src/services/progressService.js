@@ -8,8 +8,8 @@ import {
   runTransaction,
   serverTimestamp
 } from "firebase/firestore";
-import { db } from "./firebase";
-import { formatFirestoreError } from "./userService";
+import { db } from "./firebase.js";
+import { formatFirestoreError } from "./userService.js";
 
 import {
   calculateMissionXP,

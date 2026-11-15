@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { getRecentMissionHistory } from "../../services/progressService";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 import {
   t,
   resolveUserLanguagePreferences,
@@ -106,7 +107,11 @@ export function ProgressPanelModal({
     previousUidRef.current = currentUid;
   }, [open, authUser?.uid, fetchHistory]);
 
-  // Handle Escape key to close modal
+  // A11Y-02: Accessible focus trap and focus restoration
+  const dialogRef = useRef(null);
+  useFocusTrap(dialogRef, open, onClose);
+
+  // Handle Escape key to close modal (also covered by focus trap as fallback)
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e) => {
@@ -238,6 +243,8 @@ export function ProgressPanelModal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex="-1"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",

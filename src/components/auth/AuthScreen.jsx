@@ -11,7 +11,7 @@ import {
 } from "../../services/auth";
 import { t } from "../../services/i18n";
 
-export function AuthScreen({ user, onAuthSuccess, onSignOut, initialInterfaceLanguage = "en" }) {
+export function AuthScreen({ user, onAuthSuccess, onSignOut, initialInterfaceLanguage = "en", onOpenPrivacy }) {
   // Mode: "login" | "register" | "forgot_password" | "verify_email"
   const [mode, setMode] = useState(user && !user.emailVerified ? "verify_email" : "login");
   const [interfaceLanguage, setInterfaceLanguage] = useState(initialInterfaceLanguage || "en");
@@ -838,16 +838,41 @@ export function AuthScreen({ user, onAuthSuccess, onSignOut, initialInterfaceLan
         )}
       </div>
 
-      {/* Footer Info */}
+      {/* Footer Info & Privacy Link */}
       <div
         style={{
           marginTop: "20px",
           fontSize: "12px",
           color: "rgba(255, 255, 255, 0.4)",
-          textAlign: "center"
+          textAlign: "center",
+          display: "flex",
+          flexDirection: "column",
+          gap: "6px",
+          alignItems: "center"
         }}
       >
-        AI-Language-Village • {t("auth.brandSubtitle", {}, interfaceLanguage)}
+        <div>AI-Language-Village • {t("auth.brandSubtitle", {}, interfaceLanguage)}</div>
+        <button
+          type="button"
+          onClick={() => {
+            if (onOpenPrivacy) {
+              onOpenPrivacy();
+            } else if (typeof window !== "undefined") {
+              window.location.href = "/privacy";
+            }
+          }}
+          style={{
+            background: "none",
+            border: "none",
+            color: "#93c5fd",
+            fontSize: "12px",
+            textDecoration: "underline",
+            cursor: "pointer",
+            padding: "2px 6px"
+          }}
+        >
+          🔒 {interfaceLanguage === "ko" ? "개인정보 처리방침 (Privacy Policy)" : "Privacy Policy & Data Notice"}
+        </button>
       </div>
     </div>
   );

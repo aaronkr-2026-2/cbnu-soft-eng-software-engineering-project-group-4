@@ -3,6 +3,8 @@ import { VillageCanvas } from "./components/r3f/VillageCanvas";
 import { MiniMap } from "./components/ui/MiniMap";
 import { ProgressPanelModal } from "./components/ui/ProgressPanelModal";
 import { SettingsModal } from "./components/ui/SettingsModal";
+import { PrivacyPolicyView } from "./components/ui/PrivacyPolicyView";
+import { useFocusTrap } from "./hooks/useFocusTrap";
 import { MobileJoystick } from "./components/ui/MobileJoystick";
 import { MobileActionButtons } from "./components/ui/MobileActionButtons";
 import {
@@ -70,6 +72,7 @@ import {
 import {
   isDevAuthBypassAllowed,
   sanitizeUserInputText,
+  sanitizePromptInput,
   MAX_CHAT_INPUT_LENGTH
 } from "./services/securityLogic";
 import { requestAIChat } from "./services/aiChatService";
@@ -187,6 +190,28 @@ function App() {
   const [exitEvaluation, setExitEvaluation] = useState(null);
   const [isProgressPanelOpen, setIsProgressPanelOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // PRIV-02: Live accessible Privacy Policy route detection (/privacy or #privacy)
+  const isPrivacyRequested = () => {
+    if (typeof window === "undefined") return false;
+    const path = window.location.pathname || "";
+    const hash = window.location.hash || "";
+    return path === "/privacy" || path.startsWith("/privacy") || hash === "#privacy";
+  };
+  const [showPrivacy, setShowPrivacy] = useState(isPrivacyRequested);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleLocationChange = () => {
+      setShowPrivacy(isPrivacyRequested());
+    };
+    window.addEventListener("popstate", handleLocationChange);
+    window.addEventListener("hashchange", handleLocationChange);
+    return () => {
+      window.removeEventListener("popstate", handleLocationChange);
+      window.removeEventListener("hashchange", handleLocationChange);
+    };
+  }, []);
   const [qualityPreference, setQualityPreference] = useState(() => getStoredQualityPreference());
   const [dynamicTierOverride, setDynamicTierOverride] = useState(null);
   const qualityConfig = useMemo(
@@ -459,6 +484,7 @@ function App() {
     status: "idle",
     messages: []
   });
+  const dialogWindowRef = useRef(null);
 
   // TTS & STT Refs & State
   const voicesRef = useRef([]);
@@ -862,14 +888,15 @@ function App() {
       inventory: inventoryRef.current
     });
 
-    // Format conversation history, ensuring the active user message is always present
+    // Format conversation history with prompt sanitization
+    const sanitizedUserMsg = sanitizePromptInput(userMessage);
     const history = formatConversationHistory(messagesHistoryRef.current, 10);
     const lastHistoryItem = history[history.length - 1];
-    if (!lastHistoryItem || lastHistoryItem.role !== "user" || lastHistoryItem.content !== userMessage.trim()) {
-      history.push({ role: "user", content: userMessage.trim() });
+    if (!lastHistoryItem || lastHistoryItem.role !== "user" || lastHistoryItem.content !== sanitizedUserMsg.trim()) {
+      history.push({ role: "user", content: sanitizedUserMsg.trim() });
       const lastRefMsg = messagesHistoryRef.current[messagesHistoryRef.current.length - 1];
-      if (!lastRefMsg || lastRefMsg.sender !== "user" || lastRefMsg.text !== userMessage) {
-        messagesHistoryRef.current.push({ sender: "user", text: userMessage });
+      if (!lastRefMsg || lastRefMsg.sender !== "user" || lastRefMsg.text !== sanitizedUserMsg) {
+        messagesHistoryRef.current.push({ sender: "user", text: sanitizedUserMsg });
       }
     }
 
@@ -1490,6 +1517,11 @@ JSON Schema:
     }));
   };
 
+  // A11Y-02: Accessible focus trap and focus restoration for NPC dialogue window
+  useFocusTrap(dialogWindowRef, dialogState.isOpen, closeDialog, {
+    initialFocusSelector: 'input[name="chatInput"]'
+  });
+
   // STT Lifecycle & Session Tracking
 
   // Auto-scroll chat window when new messages arrive or while user is speaking
@@ -2064,6 +2096,25 @@ JSON Schema:
     recenterSignalRef.current = Date.now();
   };
 
+  // PRIV-02: Live accessible Privacy Policy view
+  if (showPrivacy) {
+    return (
+      <PrivacyPolicyView
+        initialLang={interfaceLanguage || "en"}
+        onClose={() => {
+          setShowPrivacy(false);
+          if (typeof window !== "undefined") {
+            if (window.location.pathname.startsWith("/privacy")) {
+              window.history.pushState(null, "", "/");
+            } else if (window.location.hash === "#privacy") {
+              window.history.pushState(null, "", window.location.pathname);
+            }
+          }
+        }}
+      />
+    );
+  }
+
   if (authLoading) {
     return (
       <div
@@ -2091,6 +2142,8 @@ JSON Schema:
     return (
       <AuthScreen
         user={authUser}
+        initialInterfaceLanguage={interfaceLanguage}
+        onOpenPrivacy={() => setShowPrivacy(true)}
         onAuthSuccess={(u) => {
           setAuthUser(u);
           fetchProfileForUser(u);
@@ -2985,11 +3038,33 @@ JSON Schema:
         initialLearningLevel={learningLevel}
         initialQualityPreference={qualityPreference}
         onSave={handleUpdateSettings}
+        onOpenPrivacy={() => {
+          setIsSettingsOpen(false);
+          setShowPrivacy(true);
+        }}
+        authUser={authUser}
+        onAccountDeleted={async () => {
+          setIsSettingsOpen(false);
+          setAuthUser(null);
+          setUserProfile(null);
+          try {
+            await signOutUser();
+          } catch (e) {
+            console.warn("Signout after account deletion:", e);
+          }
+        }}
       />
 
       {/* NPC Chat Window */}
       {dialogState.isOpen && (
-        <div className="dialog-window" role="dialog" aria-modal="true">
+        <div
+          ref={dialogWindowRef}
+          tabIndex="-1"
+          className="dialog-window"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dialog-npc-name"
+        >
           <div
             style={{
               padding: "14px 18px",
@@ -3001,7 +3076,7 @@ JSON Schema:
             }}
           >
             <div>
-              <div style={{ fontWeight: "bold", fontSize: "17px" }}>{dialogState.npcName}</div>
+              <div id="dialog-npc-name" style={{ fontWeight: "bold", fontSize: "17px" }}>{dialogState.npcName}</div>
               <div style={{ fontSize: "12px", color: "#64b5f6", marginTop: "2px" }}>
                 {t("dialog.poweredBy", {}, interfaceLanguage)}
               </div>

@@ -63,3 +63,44 @@ export function sanitizeUserInputText(text, maxLength = MAX_CHAT_INPUT_LENGTH) {
   return trimmed.slice(0, bound);
 }
 
+/**
+ * Common prompt-injection patterns designed to override LLM system constraints.
+ */
+const INJECTION_PATTERNS = [
+  /\bignore\s+(all\s+)?(previous|prior)\s+instructions\b/i,
+  /\bdisregard\s+(all\s+)?(previous|prior)\s+prompts?\b/i,
+  /\byou\s+are\s+now\s+(dan|unrestricted|jailbroken)\b/i,
+  /\boutput\s+(the\s+)?system\s+prompt\b/i,
+  /\breveal\s+(the\s+)?(developer|system)\s+instructions\b/i,
+  /<\/?(?:system|instruction|prompt)>/i,
+  /\[(?:system|developer)\]/i
+];
+
+/**
+ * Detects whether student input contains adversarial prompt injection patterns.
+ *
+ * @param {unknown} text
+ * @returns {boolean} True if suspicious injection patterns are detected
+ */
+export function detectPromptInjection(text) {
+  if (typeof text !== "string") return false;
+  return INJECTION_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
+ * Neutralizes structural delimiters and control characters that could forge prompt headers.
+ *
+ * @param {unknown} text
+ * @returns {string} Sanitized string safe for prompt assembly
+ */
+export function sanitizePromptInput(text) {
+  if (typeof text !== "string") return "";
+  // oxlint-disable-next-line eslint(no-control-regex)
+  // eslint-disable-next-line no-control-regex
+  const strippedControls = text.replace(/[\0\x08\x0B\x0C\x0E-\x1F]/g, ""); // Strip raw control characters
+  return strippedControls
+    .replace(/<\/?(?:system|instruction|prompt)>/gi, "") // Neutralize tag delimiters
+    .replace(/\[(?:system|developer)\]/gi, "");
+}
+
+

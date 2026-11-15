@@ -10,7 +10,7 @@ import {
   onAuthStateChanged,
   reload
 } from "firebase/auth";
-import { auth } from "./firebase";
+import { auth } from "./firebase.js";
 
 /**
  * Translates Firebase auth error codes into clear, user-friendly messages.

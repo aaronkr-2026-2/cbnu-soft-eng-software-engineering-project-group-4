@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useRef } from "react";
 import { t, getLanguageName, getLevelName } from "../../services/i18n";
 import { getStoredQualityPreference, setStoredQualityPreference } from "../../services/renderingQualityEngine";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { deleteUserAccount } from "../../services/userService";
 
 /**
  * SettingsModal
@@ -19,7 +21,10 @@ function SettingsModalDialog({
   initialLearningLanguage = "en",
   initialLearningLevel = "beginner",
   initialQualityPreference = null,
-  onSave
+  onSave,
+  onOpenPrivacy,
+  authUser,
+  onAccountDeleted
 }) {
   const [interfaceLanguage, setInterfaceLanguage] = useState(initialInterfaceLanguage || "en");
   const [learningLanguage, setLearningLanguage] = useState(initialLearningLanguage || "en");
@@ -31,18 +36,34 @@ function SettingsModalDialog({
   const [feedbackMsg, setFeedbackMsg] = useState(null);
   const [feedbackType, setFeedbackType] = useState("success");
 
-  // Handle ESC key to close
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  // Account Erasure State (PRIV-03 / GDPR Art. 17)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(null);
+
+  // A11Y-02: Accessible focus trap and focus restoration
+  const dialogRef = useRef(null);
+  useFocusTrap(dialogRef, true, onClose);
 
   const currentLang = interfaceLanguage; // UI updates immediately as user toggles
+
+  const handleDeleteAccount = async () => {
+    if (!authUser?.uid) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteUserAccount(authUser.uid, authUser);
+      if (onAccountDeleted) {
+        onAccountDeleted();
+      } else if (typeof window !== "undefined") {
+        window.location.reload();
+      }
+    } catch (err) {
+      console.error("Account deletion failed:", err);
+      setDeleteError(err.friendlyMessage || "Failed to delete account. Please try again.");
+      setDeleting(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -116,6 +137,8 @@ function SettingsModalDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex="-1"
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "100%",
@@ -334,16 +357,19 @@ function SettingsModalDialog({
         {/* Privacy & AI Processing Disclosure */}
         <div
           style={{
-            padding: "10px 12px",
+            padding: "12px 14px",
             background: "rgba(15, 23, 42, 0.6)",
             border: "1px solid rgba(255, 255, 255, 0.08)",
-            borderRadius: "10px",
+            borderRadius: "12px",
             fontSize: "11px",
             color: "#94a3b8",
-            lineHeight: 1.4
+            lineHeight: 1.4,
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px"
           }}
         >
-          <div style={{ fontWeight: 600, color: "#cbd5e1", marginBottom: "2px", display: "flex", alignItems: "center", gap: "6px" }}>
+          <div style={{ fontWeight: 600, color: "#cbd5e1", display: "flex", alignItems: "center", gap: "6px" }}>
             <span>🔒</span>
             <span>{currentLang === "ko" ? "개인정보 보호 및 AI 처리 안내" : "Privacy & AI Processing Notice"}</span>
           </div>
@@ -352,7 +378,123 @@ function SettingsModalDialog({
               ? "학습자의 음성 대화 텍스트는 상황별 NPC 대화 및 미션 평가를 위해 안전한 백엔드 프록시(/api/chat)를 거쳐 Groq Cloud AI로 전송됩니다. API 키는 브라우저에 노출되지 않으며, 서버에서만 안전하게 관리됩니다."
               : "Spoken dialogue transcripts are securely processed via our backend proxy (/api/chat) by Groq Cloud AI for NPC dialogue and mission evaluation. No API secrets are exposed to or stored in your browser."}
           </div>
+          <div style={{ paddingTop: "2px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenPrivacy) {
+                  onOpenPrivacy();
+                } else if (typeof window !== "undefined") {
+                  window.location.href = "/privacy";
+                }
+              }}
+              style={{
+                background: "none",
+                border: "none",
+                color: "#60a5fa",
+                textDecoration: "underline",
+                fontSize: "11px",
+                padding: 0,
+                cursor: "pointer"
+              }}
+            >
+              📄 {currentLang === "ko" ? "전체 개인정보 처리방침 보기 (/privacy)" : "Read Full Privacy Policy (/privacy)"}
+            </button>
+          </div>
         </div>
+
+        {/* GDPR Article 17 / Korea PIPA: Account Erasure Section */}
+        {authUser?.uid && (
+          <div
+            style={{
+              padding: "12px 14px",
+              background: "rgba(239, 68, 68, 0.08)",
+              border: "1px solid rgba(239, 68, 68, 0.25)",
+              borderRadius: "12px",
+              fontSize: "11px"
+            }}
+          >
+            <div style={{ fontWeight: 600, color: "#fca5a5", marginBottom: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
+              <span>⚠️</span>
+              <span>{currentLang === "ko" ? "계정 및 학습 데이터 영구 삭제" : "Permanent Account & Data Erasure"}</span>
+            </div>
+            <div style={{ color: "#cbd5e1", fontSize: "11px", marginBottom: "8px" }}>
+              {currentLang === "ko"
+                ? "GDPR 제17조(잊힐 권리) 및 개인정보 보호법에 따라, 언제든지 자신의 모든 학습 기록(XP, 미션 내역, 스트릭) 및 계정을 영구 삭제할 수 있습니다."
+                : "Under GDPR Article 17 (Right to Erasure) and Korea PIPA, you may permanently erase your user profile, XP, and mission history at any time."}
+            </div>
+
+            {!showDeleteConfirm ? (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid rgba(239, 68, 68, 0.5)",
+                  background: "rgba(239, 68, 68, 0.15)",
+                  color: "#fca5a5",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  cursor: "pointer"
+                }}
+              >
+                🗑️ {currentLang === "ko" ? "내 모든 데이터 영구 삭제 요청" : "Request Permanent Account Deletion"}
+              </button>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div style={{ color: "#ef4444", fontWeight: 600, fontSize: "11px" }}>
+                  {currentLang === "ko"
+                    ? "정말로 모든 데이터를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다."
+                    : "Are you sure? This will irreversibly erase all your progress and cannot be undone."}
+                </div>
+                {deleteError && (
+                  <div style={{ color: "#f87171", fontSize: "11px" }}>{deleteError}</div>
+                )}
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={handleDeleteAccount}
+                    disabled={deleting}
+                    style={{
+                      padding: "5px 12px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#dc2626",
+                      color: "#fff",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      cursor: deleting ? "not-allowed" : "pointer"
+                    }}
+                  >
+                    {deleting
+                      ? (currentLang === "ko" ? "삭제 중..." : "Deleting...")
+                      : (currentLang === "ko" ? "예, 영구 삭제합니다" : "Yes, permanently delete")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeleteConfirm(false);
+                      setDeleteError(null);
+                    }}
+                    disabled={deleting}
+                    style={{
+                      padding: "5px 10px",
+                      borderRadius: "6px",
+                      border: "1px solid rgba(255, 255, 255, 0.2)",
+                      background: "rgba(255, 255, 255, 0.08)",
+                      color: "#cbd5e1",
+                      fontSize: "11px",
+                      cursor: deleting ? "not-allowed" : "pointer"
+                    }}
+                  >
+                    {currentLang === "ko" ? "취소" : "Cancel"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Actions */}
         <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
