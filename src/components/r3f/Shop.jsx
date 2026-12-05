@@ -3,7 +3,30 @@ import * as THREE from "three";
 import { useGLTF } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 
-import { DEFAULT_SHOP_3D_ITEMS, isItemAlreadyCollected } from "../../services/inventoryLogic";
+import { DEFAULT_SHOP_3D_ITEMS, isItemAlreadyCollected, getItemCount } from "../../services/inventoryLogic";
+
+function ReturnSlotIndicator3D({ item }) {
+  const ringRef = useRef();
+
+  useFrame((state) => {
+    if (!ringRef.current) return;
+    const pulse = 0.92 + Math.sin(state.clock.elapsedTime * 3.0) * 0.08;
+    ringRef.current.scale.set(pulse, pulse, 1);
+  });
+
+  return (
+    <group position={[item.position[0], 0, item.position[2]]}>
+      <mesh
+        ref={ringRef}
+        position={[0, item.position[1] - 0.05, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+      >
+        <ringGeometry args={[0.11, 0.16, 20]} />
+        <meshBasicMaterial color="#fbbf24" transparent opacity={0.45} />
+      </mesh>
+    </group>
+  );
+}
 
 function ShopItem3D({ item }) {
   const meshRef = useRef();
@@ -139,7 +162,8 @@ export function Shop({
   isTalking = false,
   currentLocation = "outside",
   shopItems = DEFAULT_SHOP_3D_ITEMS,
-  collectedItemIds = []
+  collectedItemIds = [],
+  inventory = {}
 }) {
   // 1. Do'kon interyeri
   const interiorGltf = useGLTF("/models/shop_interior.glb");
@@ -263,9 +287,12 @@ export function Shop({
             <primitive object={sellerGltf.scene} />
           </group>
 
-          {/* 3D Physical Pickable Grocery Items */}
+          {/* 3D Physical Pickable Grocery Items & Returnable Shelf Slot Indicators */}
           {shopItems.map((item) => {
             if (isItemAlreadyCollected(collectedItemIds, item.instanceId)) {
+              if (getItemCount(inventory, item.itemId) > 0) {
+                return <ReturnSlotIndicator3D key={`return-${item.instanceId}`} item={item} />;
+              }
               return null;
             }
             return <ShopItem3D key={item.instanceId} item={item} />;

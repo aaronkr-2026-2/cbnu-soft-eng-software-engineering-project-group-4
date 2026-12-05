@@ -4,7 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { detectPromptInjection, sanitizePromptInput } from "./securityLogic.js";
+import {
+  DEV_MOCK_UID,
+  isDevMockUser,
+  canAccessFirestoreProfile,
+  detectPromptInjection,
+  sanitizePromptInput
+} from "./securityLogic.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,6 +109,39 @@ describe("SEC-08: Prompt Injection Detection & Input Sanitization", () => {
     const appContent = fs.readFileSync(appPath, "utf8");
     assert.ok(appContent.includes("sanitizePromptInput"), "App.jsx must import sanitizePromptInput");
     assert.ok(appContent.includes("sanitizePromptInput(userMessage)"), "App.jsx must sanitize userMessage before LLM dispatch");
+  });
+});
+
+describe("SEC-09: Dev Mock Session Firestore Isolation (No Unauthorized Profile Access)", () => {
+  it("identifies local dev mock users and UIDs without misclassifying real Firebase users", () => {
+    assert.equal(isDevMockUser(DEV_MOCK_UID), true);
+    assert.equal(isDevMockUser({ uid: DEV_MOCK_UID }), true);
+    assert.equal(isDevMockUser({ uid: "any_uid", isDevMock: true }), true);
+    assert.equal(isDevMockUser("real_firebase_uid_abc123"), false);
+    assert.equal(isDevMockUser({ uid: "real_firebase_uid_abc123", emailVerified: true }), false);
+    assert.equal(isDevMockUser(null), false);
+  });
+
+  it("enforces strict owner-only Firestore profile access and blocks unauthenticated, mock, and cross-user access", () => {
+    // Unauthenticated denied
+    assert.equal(canAccessFirestoreProfile("user_a", null), false);
+    // Dev mock denied (never hits live Firestore /users/dev_mock_uid)
+    assert.equal(canAccessFirestoreProfile(DEV_MOCK_UID, { uid: DEV_MOCK_UID, isDevMock: true }), false);
+    // Cross-user access denied
+    assert.equal(canAccessFirestoreProfile("user_b", { uid: "user_a" }), false);
+    // Authenticated owner matching UID permitted
+    assert.equal(canAccessFirestoreProfile("user_a", { uid: "user_a" }), true);
+  });
+
+  it("guards Firestore profile/progress reads and writes in App.jsx and ProgressPanelModal.jsx against dev mock sessions", () => {
+    const appContent = fs.readFileSync(path.join(rootDir, "src/App.jsx"), "utf8");
+    const progressModalContent = fs.readFileSync(
+      path.join(rootDir, "src/components/ui/ProgressPanelModal.jsx"),
+      "utf8"
+    );
+
+    assert.ok(appContent.includes("isDevMockUser(authUser)"), "App.jsx must guard Firestore writes when running local dev mock user");
+    assert.ok(progressModalContent.includes("isDevMockUser(authUser)"), "ProgressPanelModal must skip live Firestore history fetch for dev mock user");
   });
 });
 

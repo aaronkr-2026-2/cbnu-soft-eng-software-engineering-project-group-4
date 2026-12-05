@@ -19,6 +19,7 @@ export function CameraController({
   currentLocation,
   isDialogOpen,
   hasModalOpen = false,
+  hasActiveInteractPrompt = false,
   recenterSignalRef
 }) {
   const { size } = useThree();
@@ -198,11 +199,13 @@ export function CameraController({
         angles.theta = Math.atan2(Math.sin(angles.theta), Math.cos(angles.theta));
         handled = true;
       }
-      // E / KeyE: Dedicated Orbit Camera Right
+      // E / KeyE: Dedicated Orbit Camera Right (skip when standing at an active door/item prompt so E interacts cleanly)
       else if (e.key === "e" || e.key === "E" || e.code === "KeyE") {
-        angles.theta -= KEY_ROTATE_STEP;
-        angles.theta = Math.atan2(Math.sin(angles.theta), Math.cos(angles.theta));
-        handled = true;
+        if (!hasActiveInteractPrompt) {
+          angles.theta -= KEY_ROTATE_STEP;
+          angles.theta = Math.atan2(Math.sin(angles.theta), Math.cos(angles.theta));
+          handled = true;
+        }
       }
       // PageUp / PageDown: Pitch Camera Up/Down (conflict-free with player movement)
       else if (e.key === "PageUp") {
@@ -248,7 +251,7 @@ export function CameraController({
       window.removeEventListener("touchend", handleTouchEnd);
       window.removeEventListener("touchcancel", handleTouchEnd);
     };
-  }, [isDialogOpen, hasModalOpen, cameraAnglesRef]);
+  }, [isDialogOpen, hasModalOpen, hasActiveInteractPrompt, cameraAnglesRef]);
 
   useFrame((state, delta) => {
     if (!playerRef.current) return;

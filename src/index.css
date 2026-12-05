@@ -156,7 +156,7 @@ canvas {
   position: absolute;
   top: calc(var(--sat, 0px) + 215px);
   right: calc(var(--sar, 0px) + 16px);
-  width: 220px;
+  width: 244px;
   max-height: calc(100dvh - 235px);
   overflow-y: auto;
   background: rgba(15, 23, 42, 0.92);
@@ -364,7 +364,7 @@ canvas {
   .shop-inventory-panel {
     top: calc(var(--sat, 0px) + 144px);
     right: calc(var(--sar, 0px) + 10px);
-    width: 156px;
+    width: 184px;
     max-height: calc(100dvh - 160px);
     padding: 8px 10px;
     font-size: 11px;
@@ -398,7 +398,7 @@ canvas {
 
   .shop-inventory-panel {
     top: calc(var(--sat, 0px) + 140px);
-    width: 152px;
+    width: 176px;
   }
 }
 

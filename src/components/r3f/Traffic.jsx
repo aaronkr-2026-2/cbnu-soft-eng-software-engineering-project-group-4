@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { useGLTF, useAnimations } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 
-function SingleCar({ config, baseCarScene, animations, isOutside }) {
+function SingleCar({ config, index, baseCarScene, animations, isOutside, trafficCarsRef }) {
   const groupRef = useRef();
 
   // Har bir mashina uchun mustaqil klon
@@ -50,6 +50,16 @@ function SingleCar({ config, baseCarScene, animations, isOutside }) {
     } else if (config.dir === -1 && groupRef.current.position.x < -30) {
       groupRef.current.position.x = 30;
     }
+
+    // Publish live car collision bounds for Player collision detection
+    if (trafficCarsRef && Array.isArray(trafficCarsRef.current)) {
+      trafficCarsRef.current[index] = {
+        x: groupRef.current.position.x,
+        z: groupRef.current.position.z,
+        halfW: 2.0,
+        halfD: 0.95
+      };
+    }
   });
 
   const rotY = config.dir === 1 ? -Math.PI / 2 : Math.PI / 2;
@@ -65,7 +75,7 @@ function SingleCar({ config, baseCarScene, animations, isOutside }) {
   );
 }
 
-export function Traffic({ isOutside = true }) {
+export function Traffic({ isOutside = true, trafficCarsRef = null }) {
   const { scene: baseCarScene, animations } = useGLTF("/models/car.glb");
 
   const carConfigs = useMemo(
@@ -78,15 +88,33 @@ export function Traffic({ isOutside = true }) {
     []
   );
 
+  // Initialize car collision entries immediately so collisions work from frame 0
+  React.useEffect(() => {
+    if (trafficCarsRef && Array.isArray(trafficCarsRef.current)) {
+      carConfigs.forEach((cfg, idx) => {
+        if (!trafficCarsRef.current[idx]) {
+          trafficCarsRef.current[idx] = {
+            x: cfg.startX,
+            z: cfg.z,
+            halfW: 2.0,
+            halfD: 0.95
+          };
+        }
+      });
+    }
+  }, [carConfigs, trafficCarsRef]);
+
   return (
     <group>
       {carConfigs.map((cfg, idx) => (
         <SingleCar
           key={idx}
+          index={idx}
           config={cfg}
           baseCarScene={baseCarScene}
           animations={animations}
           isOutside={isOutside}
+          trafficCarsRef={trafficCarsRef}
         />
       ))}
     </group>

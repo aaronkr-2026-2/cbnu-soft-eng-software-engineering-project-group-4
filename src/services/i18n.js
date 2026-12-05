@@ -128,6 +128,8 @@ export const TRANSLATIONS = {
       checklistTitle: "Mission Checklist:",
       backpackTitle: "🎒 Backpack:",
       backpackEmpty: "Backpack is empty.\nApproach shelf & press E.",
+      returnBtn: "Return",
+      returnBtnTitle: "Put 1 {item} back on the shelf",
       extraItemsBadge: "+{count} extra",
       openSettings: "Settings"
     },
@@ -135,7 +137,8 @@ export const TRANSLATIONS = {
       enterDoor: "Press E to enter",
       exitDoor: "Press E to exit and view results",
       talkToNpc: "Press F to talk to {npc}",
-      pickupItem: "Press E to pick up {item}"
+      pickupItem: "Press E to pick up {item}",
+      returnItem: "Press R to put {item} back on shelf"
     },
     dialog: {
       poweredBy: "✨ Powered by Groq AI",
@@ -187,7 +190,8 @@ export const TRANSLATIONS = {
       apple: "Red Apple",
       bread: "Loaf of Bread",
       milk: "Bottle of Milk",
-      pickupToast: "Collected: {icon} {name} (+1)"
+      pickupToast: "Collected: {icon} {name} (+1)",
+      returnToast: "Returned to shelf: {icon} {name} (-1)"
     },
     stats: {
       modalTitle: "Learning Progress & Achievements",
@@ -380,6 +384,8 @@ export const TRANSLATIONS = {
       checklistTitle: "미션 체크리스트:",
       backpackTitle: "🎒 가방:",
       backpackEmpty: "가방이 비어 있습니다.\n선반 앞으로 가서 E를 누르세요.",
+      returnBtn: "반납",
+      returnBtnTitle: "{item} 1개를 선반에 돌려놓기",
       extraItemsBadge: "+{count}개 초과",
       openSettings: "설정"
     },
@@ -387,7 +393,8 @@ export const TRANSLATIONS = {
       enterDoor: "E 키를 눌러 들어가기",
       exitDoor: "E 키를 눌러 나가기 및 결과 확인",
       talkToNpc: "F 키를 눌러 {npc}와(과) 대화하기",
-      pickupItem: "E 키를 눌러 {item} 줍기"
+      pickupItem: "E 키를 눌러 {item} 줍기",
+      returnItem: "R 키를 눌러 {item} 선반에 돌려놓기"
     },
     dialog: {
       poweredBy: "✨ Groq AI 기반",
@@ -439,7 +446,8 @@ export const TRANSLATIONS = {
       apple: "빨간 사과",
       bread: "식빵",
       milk: "우유",
-      pickupToast: "획득: {icon} {name} (+1)"
+      pickupToast: "획득: {icon} {name} (+1)",
+      returnToast: "선반에 돌려놓음: {icon} {name} (-1)"
     },
     stats: {
       modalTitle: "학습 현황 및 업적",

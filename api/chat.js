@@ -13,6 +13,12 @@
 // Model pinned for educational dialogue and examiner evaluation
 export const ALLOWED_MODEL = "openai/gpt-oss-120b";
 
+// Payload length bounds (protects against abuse while safely supporting multi-turn evaluations)
+export const MAX_SYSTEM_PROMPT_LENGTH = 8000;
+export const MAX_DIALOGUE_MESSAGE_LENGTH = 1500;
+export const MAX_EVALUATION_MESSAGE_LENGTH = 6000;
+export const ALLOWED_MODES = new Set(["dialogue", "evaluation"]);
+
 // Rate limiting configuration (per serverless instance)
 export const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 export const RATE_LIMIT_MAX_REQUESTS = 30; // 30 requests per minute per IP
@@ -93,7 +99,16 @@ export function validateChatPayload(body) {
     return { isValid: false, error: "Invalid JSON request body: expected an object." };
   }
 
-  const { messages, temperature, max_tokens, model } = body;
+  const { messages, temperature, max_tokens, model, mode } = body;
+
+  // 0. Validate optional request mode ("dialogue" | "evaluation")
+  let validMode = "dialogue";
+  if (mode !== undefined) {
+    if (typeof mode !== "string" || !ALLOWED_MODES.has(mode)) {
+      return { isValid: false, error: "Invalid request mode. Must be 'dialogue' or 'evaluation'." };
+    }
+    validMode = mode;
+  }
 
   // 1. Validate messages array
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -126,14 +141,18 @@ export function validateChatPayload(body) {
       return { isValid: false, error: `Message at index ${i} content cannot be empty.` };
     }
 
-    // Role-specific length limits
+    // Role- and mode-specific length limits (never silently truncates valid messages)
     if (msg.role === "system") {
-      if (trimmedContent.length > 8000) {
-        return { isValid: false, error: `System prompt exceeds maximum length of 8000 characters.` };
+      if (trimmedContent.length > MAX_SYSTEM_PROMPT_LENGTH) {
+        return { isValid: false, error: `System prompt exceeds maximum length of ${MAX_SYSTEM_PROMPT_LENGTH} characters.` };
       }
     } else {
-      if (trimmedContent.length > 1500) {
-        return { isValid: false, error: `User/Assistant message at index ${i} exceeds maximum length of 1500 characters.` };
+      const maxLen =
+        validMode === "evaluation" && msg.role === "user"
+          ? MAX_EVALUATION_MESSAGE_LENGTH
+          : MAX_DIALOGUE_MESSAGE_LENGTH;
+      if (trimmedContent.length > maxLen) {
+        return { isValid: false, error: `User/Assistant message at index ${i} exceeds maximum length of ${maxLen} characters.` };
       }
     }
 
@@ -352,11 +371,20 @@ export default async function handler(req, res) {
     }
 
     if (!upstreamResponse.ok || upstreamData?.error) {
-      // Forward sanitized error message without leaking headers or auth
-      const errorMsg = upstreamData?.error?.message || `Upstream AI provider error (Status ${upstreamResponse.status}).`;
+      // Never forward upstream authentication/secret details to client
+      if (upstreamResponse.status === 401 || upstreamResponse.status === 403) {
+        return sendJson(res, 502, {
+          error: { message: "AI service authentication error on the server." }
+        }, rateHeaders);
+      }
+
+      const rawErrorMsg = upstreamData?.error?.message || `Upstream AI provider error (Status ${upstreamResponse.status}).`;
+      const sanitizedErrorMsg = String(rawErrorMsg)
+        .replace(/gsk_[a-zA-Z0-9_-]+/gi, "[REDACTED]")
+        .replace(/Bearer\s+[a-zA-Z0-9._-]+/gi, "Bearer [REDACTED]");
       const clientStatusCode = upstreamResponse.status === 429 ? 429 : 502;
       return sendJson(res, clientStatusCode, {
-        error: { message: errorMsg }
+        error: { message: sanitizedErrorMsg }
       }, rateHeaders);
     }
 

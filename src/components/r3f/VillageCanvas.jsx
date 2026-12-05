@@ -1,4 +1,4 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useRef } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Environment } from "./Environment";
 import { VillageBuildings } from "./VillageBuildings";
@@ -52,10 +52,13 @@ export function VillageCanvas({
   currentLocation,
   isDialogOpen,
   hasModalOpen,
+  hasActiveInteractPrompt = false,
   isTalking,
   shopItems,
   collectedItemIds,
+  inventory = {},
   onPickupItem,
+  onReturnItem,
   onPromptChange,
   onInteractDoor,
   onInteractNPC,
@@ -64,6 +67,7 @@ export function VillageCanvas({
   qualityConfig = null,
   fpsAdapter = null
 }) {
+  const trafficCarsRef = useRef([]);
   const quality = qualityConfig || resolveActiveQualityConfig();
   const enableShadows = Boolean(quality.shadows);
 
@@ -120,13 +124,14 @@ export function VillageCanvas({
         <group visible={currentLocation === "outside"}>
           <Environment enableShadows={enableShadows} />
           <VillageBuildings enableShadows={enableShadows} />
-          <Traffic isOutside={currentLocation === "outside"} />
+          <Traffic isOutside={currentLocation === "outside"} trafficCarsRef={trafficCarsRef} />
         </group>
         <Shop
           isTalking={isTalking}
           currentLocation={currentLocation}
           shopItems={shopItems}
           collectedItemIds={collectedItemIds}
+          inventory={inventory}
         />
         <Cafe isTalking={isTalking} currentLocation={currentLocation} />
         <Hotel isTalking={isTalking} currentLocation={currentLocation} />
@@ -149,11 +154,14 @@ export function VillageCanvas({
           hasModalOpen={hasModalOpen}
           shopItems={shopItems}
           collectedItemIds={collectedItemIds}
+          inventory={inventory}
           onPromptChange={onPromptChange}
           onInteractDoor={onInteractDoor}
           onInteractNPC={onInteractNPC}
           onPickupItem={onPickupItem}
+          onReturnItem={onReturnItem}
           joystickVecRef={joystickVecRef}
+          trafficCarsRef={trafficCarsRef}
         />
         <CameraController
           playerRef={playerRef}
@@ -161,6 +169,7 @@ export function VillageCanvas({
           currentLocation={currentLocation}
           isDialogOpen={isDialogOpen}
           hasModalOpen={hasModalOpen}
+          hasActiveInteractPrompt={hasActiveInteractPrompt}
           recenterSignalRef={recenterSignalRef}
         />
       </Suspense>

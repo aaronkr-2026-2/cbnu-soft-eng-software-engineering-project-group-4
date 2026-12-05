@@ -167,6 +167,233 @@ export function addItemToInventory(inventory = {}, itemIdOrItem, quantity = 1) {
 }
 
 /**
+ * Removes an item quantity from the player's inventory immutably.
+ * Deletes keys that reach zero so empty inventory detection stays clean.
+ *
+ * @param {Object} inventory - Current inventory map { itemId: count }
+ * @param {string|Object} itemIdOrItem - Valid item ID or item object
+ * @param {number} [quantity=1] - Positive quantity to remove
+ * @returns {Object} Updated inventory map
+ */
+export function removeItemFromInventory(inventory = {}, itemIdOrItem, quantity = 1) {
+  const itemId =
+    typeof itemIdOrItem === "object" && itemIdOrItem !== null
+      ? itemIdOrItem.itemId || itemIdOrItem.id
+      : itemIdOrItem;
+  const qty =
+    typeof itemIdOrItem === "object" && itemIdOrItem !== null && typeof itemIdOrItem.quantity === "number"
+      ? itemIdOrItem.quantity
+      : quantity;
+
+  if (!inventory || !itemId || typeof itemId !== "string" || !Number.isFinite(qty) || qty <= 0) {
+    return { ...(inventory || {}) };
+  }
+
+  const currentCount = getItemCount(inventory, itemId);
+  if (currentCount <= 0) {
+    return { ...inventory };
+  }
+
+  const next = { ...inventory };
+  const remaining = Math.max(0, currentCount - qty);
+  if (remaining === 0) {
+    delete next[itemId];
+  } else {
+    next[itemId] = remaining;
+  }
+  return next;
+}
+
+/**
+ * Atomically picks up a physical 3D shop item instance.
+ * Enforces idempotency so the same physical instance can never be double-collected.
+ *
+ * @param {Object} params
+ * @param {Object} [params.inventory={}]
+ * @param {string[]} [params.collectedItemIds=[]]
+ * @param {Object|null} params.item - Physical item entry with { instanceId, itemId }
+ * @returns {{ success: boolean, reason?: string, inventory: Object, collectedItemIds: string[], item: Object|null }}
+ */
+export function collectShopItem({
+  inventory = {},
+  collectedItemIds = [],
+  item = null
+} = {}) {
+  const safeCollected = Array.isArray(collectedItemIds) ? collectedItemIds : [];
+  if (!item || !item.instanceId || !item.itemId) {
+    return {
+      success: false,
+      reason: "invalid_item",
+      inventory: { ...inventory },
+      collectedItemIds: [...safeCollected],
+      item: null
+    };
+  }
+
+  if (isItemAlreadyCollected(safeCollected, item.instanceId)) {
+    return {
+      success: false,
+      reason: "already_collected",
+      inventory: { ...inventory },
+      collectedItemIds: [...safeCollected],
+      item: null
+    };
+  }
+
+  return {
+    success: true,
+    inventory: addItemToInventory(inventory, item.itemId, 1),
+    collectedItemIds: [...safeCollected, item.instanceId],
+    item
+  };
+}
+
+/**
+ * Atomically returns exactly 1 unit of an item from player inventory back to a Shop shelf slot.
+ * - Decreases inventory count for itemId by exactly 1 (removes key at 0)
+ * - Removes the restored physical instanceId from collectedItemIds so it reappears on the shelf
+ * - Never duplicates inventory quantities or creates phantom items
+ *
+ * @param {Object} params
+ * @param {Object} [params.inventory={}]
+ * @param {string[]} [params.collectedItemIds=[]]
+ * @param {string} params.itemId - Item type to return (e.g. "water_bottle")
+ * @param {string|null} [params.instanceId=null] - Optional specific shelf slot instanceId to restore
+ * @param {Array} [params.shopItems=DEFAULT_SHOP_3D_ITEMS] - Shop physical items catalog
+ * @returns {{ success: boolean, reason?: string, inventory: Object, collectedItemIds: string[], restoredInstanceId: string|null, restoredItem: Object|null }}
+ */
+export function returnItemToShelf({
+  inventory = {},
+  collectedItemIds = [],
+  itemId,
+  instanceId = null,
+  shopItems = DEFAULT_SHOP_3D_ITEMS
+} = {}) {
+  const safeCollected = Array.isArray(collectedItemIds) ? collectedItemIds : [];
+  const safeShopItems = Array.isArray(shopItems) ? shopItems : DEFAULT_SHOP_3D_ITEMS;
+
+  if (!itemId || typeof itemId !== "string") {
+    return {
+      success: false,
+      reason: "invalid_item_id",
+      inventory: { ...inventory },
+      collectedItemIds: [...safeCollected],
+      restoredInstanceId: null,
+      restoredItem: null
+    };
+  }
+
+  const currentCount = getItemCount(inventory, itemId);
+  if (currentCount <= 0) {
+    return {
+      success: false,
+      reason: "not_in_inventory",
+      inventory: { ...inventory },
+      collectedItemIds: [...safeCollected],
+      restoredInstanceId: null,
+      restoredItem: null
+    };
+  }
+
+  let targetInstanceId = null;
+  let targetItem = null;
+
+  if (instanceId) {
+    const matched = safeShopItems.find(
+      (it) => it.instanceId === instanceId && it.itemId === itemId
+    );
+    if (matched && isItemAlreadyCollected(safeCollected, matched.instanceId)) {
+      targetInstanceId = matched.instanceId;
+      targetItem = matched;
+    } else {
+      return {
+        success: false,
+        reason: "instance_not_collected",
+        inventory: { ...inventory },
+        collectedItemIds: [...safeCollected],
+        restoredInstanceId: null,
+        restoredItem: null
+      };
+    }
+  } else {
+    // LIFO: restore the most recently collected shelf instance of this itemId
+    for (let i = safeCollected.length - 1; i >= 0; i--) {
+      const cid = safeCollected[i];
+      const matched = safeShopItems.find((it) => it.instanceId === cid && it.itemId === itemId);
+      if (matched) {
+        targetInstanceId = cid;
+        targetItem = matched;
+        break;
+      }
+    }
+  }
+
+  if (!targetInstanceId) {
+    return {
+      success: false,
+      reason: "no_collected_instance",
+      inventory: { ...inventory },
+      collectedItemIds: [...safeCollected],
+      restoredInstanceId: null,
+      restoredItem: null
+    };
+  }
+
+  const nextCollected = safeCollected.filter((id) => id !== targetInstanceId);
+  const nextInventory = removeItemFromInventory(inventory, itemId, 1);
+
+  return {
+    success: true,
+    inventory: nextInventory,
+    collectedItemIds: nextCollected,
+    restoredInstanceId: targetInstanceId,
+    restoredItem: targetItem
+  };
+}
+
+/**
+ * Finds the closest empty shelf slot that the player can return a currently held item to.
+ *
+ * @param {Object} params
+ * @param {number} params.playerX
+ * @param {number} params.playerZ
+ * @param {Array} [params.shopItems=DEFAULT_SHOP_3D_ITEMS]
+ * @param {string[]} [params.collectedItemIds=[]]
+ * @param {Object} [params.inventory={}]
+ * @param {number} [params.maxRadius=1.45]
+ * @returns {Object|null} Closest returnable shop item slot or null
+ */
+export function findNearestReturnableShelfSlot({
+  playerX,
+  playerZ,
+  shopItems = DEFAULT_SHOP_3D_ITEMS,
+  collectedItemIds = [],
+  inventory = {},
+  maxRadius = 1.45
+} = {}) {
+  if (!Array.isArray(shopItems) || !Array.isArray(collectedItemIds) || collectedItemIds.length === 0) {
+    return null;
+  }
+
+  const collectedSet = new Set(collectedItemIds);
+  let closestSlot = null;
+  let minDist = maxRadius;
+
+  for (const it of shopItems) {
+    if (!collectedSet.has(it.instanceId)) continue;
+    if (getItemCount(inventory, it.itemId) <= 0) continue;
+    const [ix, , iz] = it.position;
+    const dist = Math.hypot(playerX - ix, playerZ - iz);
+    if (dist < minDist) {
+      minDist = dist;
+      closestSlot = it;
+    }
+  }
+
+  return closestSlot;
+}
+
+/**
  * Returns the count of a specific item in inventory.
  *
  * @param {Object} inventory

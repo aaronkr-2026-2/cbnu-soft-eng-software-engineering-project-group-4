@@ -14,7 +14,13 @@ import { useEffect, useRef } from "react";
  */
 export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
   const previousActiveElementRef = useRef(null);
+  const onCloseRef = useRef(onClose);
   const initialFocusSelector = options?.initialFocusSelector;
+
+  // Keep latest onClose callback without restarting focus trap on every parent render
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -61,13 +67,13 @@ export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
       container.focus();
     }
 
-    // 3. Trap keyboard Tab cycle and handle Escape safely
+    // 3. Trap keyboard Tab cycle and handle Escape safely in capture phase
     const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        if (onClose) {
+      if (e.key === "Escape" || e.code === "Escape") {
+        if (onCloseRef.current) {
           e.preventDefault();
           e.stopPropagation(); // Prevent bubbling to world / game-level handlers
-          onClose();
+          onCloseRef.current();
         }
         return;
       }
@@ -84,25 +90,25 @@ export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
       const lastElement = elements[elements.length - 1];
 
       if (e.shiftKey) {
-        // Shift + Tab: if on first element, wrap to last
-        if (document.activeElement === firstElement) {
+        // Shift + Tab: if on first element or outside container, wrap to last
+        if (document.activeElement === firstElement || !containerRef.current?.contains(document.activeElement)) {
           e.preventDefault();
           lastElement.focus();
         }
       } else {
-        // Tab: if on last element, wrap to first
-        if (document.activeElement === lastElement) {
+        // Tab: if on last element or outside container, wrap to first
+        if (document.activeElement === lastElement || !containerRef.current?.contains(document.activeElement)) {
           e.preventDefault();
           firstElement.focus();
         }
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
 
     // 4. On unmount / close: restore focus to trigger element
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
       if (
         previousActiveElementRef.current &&
         typeof previousActiveElementRef.current.focus === "function"
@@ -110,6 +116,6 @@ export function useFocusTrap(containerRef, isOpen, onClose, options = {}) {
         previousActiveElementRef.current.focus();
       }
     };
-  }, [isOpen, onClose, containerRef, initialFocusSelector]);
+  }, [isOpen, containerRef, initialFocusSelector]);
 }
 

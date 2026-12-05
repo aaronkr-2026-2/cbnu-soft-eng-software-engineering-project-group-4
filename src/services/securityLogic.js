@@ -11,6 +11,50 @@
 export const MAX_CHAT_INPUT_LENGTH = 300;
 
 /**
+ * Local development-only mock user UID used exclusively when ?dev=true is enabled in DEV builds.
+ * Never associated with a live Firebase Authentication session.
+ */
+export const DEV_MOCK_UID = "dev_mock_uid";
+
+/**
+ * Determines whether a user object or UID represents a local development mock session.
+ * Mock sessions must never issue live Firestore profile/progress requests because
+ * no matching Firebase Auth token exists (request.auth is null or belongs to another UID).
+ *
+ * @param {object|string|null|undefined} userOrUid
+ * @returns {boolean}
+ */
+export function isDevMockUser(userOrUid) {
+  if (!userOrUid) return false;
+  if (typeof userOrUid === "string") {
+    return userOrUid.trim() === DEV_MOCK_UID;
+  }
+  if (typeof userOrUid === "object") {
+    return Boolean(userOrUid.isDevMock) || userOrUid.uid === DEV_MOCK_UID;
+  }
+  return false;
+}
+
+/**
+ * Client-side defense-in-depth check mirroring Firestore owner-only security rules
+ * (`request.auth != null && request.auth.uid == userId`).
+ * Rejects unauthenticated, dev-mock, and cross-user profile access attempts before
+ * issuing a Firestore request.
+ *
+ * @param {string|null|undefined} targetUid
+ * @param {object|null|undefined} currentAuthUser
+ * @returns {boolean}
+ */
+export function canAccessFirestoreProfile(targetUid, currentAuthUser) {
+  if (!targetUid || typeof targetUid !== "string" || !targetUid.trim()) return false;
+  if (isDevMockUser(targetUid) || isDevMockUser(currentAuthUser)) return false;
+  if (!currentAuthUser || typeof currentAuthUser.uid !== "string" || !currentAuthUser.uid.trim()) {
+    return false;
+  }
+  return currentAuthUser.uid.trim() === targetUid.trim();
+}
+
+/**
  * Determines whether the ?dev=true authentication bypass is permitted.
  * Strictly blocked in production builds (import.meta.env.DEV must be true).
  *

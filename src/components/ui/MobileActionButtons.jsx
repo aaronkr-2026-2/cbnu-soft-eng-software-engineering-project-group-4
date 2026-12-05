@@ -24,7 +24,9 @@ export function MobileActionButtons({
   doorPrompt = null,
   npcPrompt = null,
   itemPrompt = null,
+  returnItemPrompt = null,
   onInteract,
+  onReturnItem,
   onTalk,
   onToggleStats,
   onRecenterCamera,
@@ -35,6 +37,7 @@ export function MobileActionButtons({
 
   const hasInteractable = Boolean(doorPrompt || itemPrompt);
   const hasNPC = Boolean(npcPrompt);
+  const hasReturnable = Boolean(returnItemPrompt && onReturnItem);
 
   return (
     <div
@@ -69,8 +72,56 @@ export function MobileActionButtons({
         }
       `}</style>
 
-      {/* Secondary Controls Row (Camera Recenter + Stats) */}
+      {/* Secondary Controls Row (Return Item + Camera Recenter + Stats) */}
       <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+        {/* RETURN ITEM TO SHELF BUTTON (R) - Visible when near empty shelf slot with item in backpack */}
+        {hasReturnable && (
+          <button
+            type="button"
+            onClick={() => onReturnItem(returnItemPrompt.itemId, returnItemPrompt.instanceId)}
+            aria-label={
+              interfaceLanguage === "ko"
+                ? `${returnItemPrompt.label || "아이템"} 선반에 돌려놓기`
+                : `Put ${returnItemPrompt.label || "item"} back on shelf`
+            }
+            title={interfaceLanguage === "ko" ? "선반에 돌려놓기 (R)" : "Put Back on Shelf (R)"}
+            className="mobile-btn-return"
+            style={{
+              width: "52px",
+              height: "52px",
+              minWidth: "52px",
+              minHeight: "52px",
+              borderRadius: "50%",
+              background: "radial-gradient(circle at 35% 35%, #f59e0b 0%, #d97706 70%, #b45309 100%)",
+              backdropFilter: "blur(8px)",
+              WebkitBackdropFilter: "blur(8px)",
+              border: "2px solid rgba(255, 255, 255, 0.9)",
+              color: "#fff",
+              fontSize: "17px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              boxShadow: "0 8px 20px rgba(217, 119, 6, 0.55)",
+              cursor: "pointer",
+              transition: "transform 0.12s ease, background 0.15s ease"
+            }}
+            onPointerDown={(e) => {
+              e.currentTarget.style.transform = "scale(0.92)";
+            }}
+            onPointerUp={(e) => {
+              e.currentTarget.style.transform = "scale(1)";
+            }}
+            onPointerCancel={(e) => {
+              e.currentTarget.style.transform = "scale(1)";
+            }}
+          >
+            <span style={{ fontSize: "16px", lineHeight: 1 }}>↩️</span>
+            <span style={{ fontSize: "8px", fontWeight: "700", letterSpacing: "0.3px", marginTop: "1px" }}>
+              {interfaceLanguage === "ko" ? "반납" : "RETURN"}
+            </span>
+          </button>
+        )}
         {/* CAMERA RECENTER BUTTON */}
         <button
           type="button"

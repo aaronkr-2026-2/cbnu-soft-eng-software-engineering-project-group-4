@@ -210,13 +210,21 @@ export function sanitizeNPCResponse(text, options = {}) {
   const normalizedText = text.trim();
 
   // 1. Check if the player directly asked about their mission/task/objective/items needed
+  // Guard: Do NOT hijack legitimate facility questions like "What do I need to open a bank account?" or "What do I need for a library card?"
+  const isLegitimateFacilityProcedureQuery =
+    /\bwhat do i need\s+(?:to\s+(?:open|apply|register|borrow|check\s*in|book|join|get\s+a\s+(?:card|room|account|certificate|pass))|for\s+(?:a|an|opening|applying|borrowing|checking\s*in|booking))\b/i.test(normalizedInput);
+
   const isDirectMissionQuery =
-    /(?:what('s| is| are)?\s*(?:my|the|your|this|our)?\s*(?:mission|task|objective|goal|job))\b/i.test(normalizedInput) ||
-    /\b(what do i need|what should i (buy|order|get|do)|what am i supposed to)\b/i.test(normalizedInput) ||
-    /\b(how do i complete|what is required|tell me the answer|what's the mission|what is your mission)\b/i.test(normalizedInput) ||
-    /(?:미션|과제|퀘스트|목표).*(?:뭐|무엇|알려|어떻게)/i.test(normalizedInput) ||
-    /(?:뭘|무엇을).*(?:해야|사야|주문해야|필요)/i.test(normalizedInput) ||
-    /(?:내 미션|내 과제|정답이 뭐|할 일이 뭐|네 미션|너의 미션|당신의 미션)/i.test(normalizedInput);
+    !isLegitimateFacilityProcedureQuery && (
+      /(?:what('s| is| are)?\s*(?:my|the|your|this|our)?\s*(?:mission|task|objective|goal|job))\b/i.test(normalizedInput) ||
+      /\bwhat do i need(?:\s+(?:to\s+(?:do|buy|get|order|complete|finish|collect)|for\s+(?:my|the|this)\s+(?:mission|task|quest|goal)))?\s*\??$/i.test(normalizedInput) ||
+      /\bwhat should i (?:buy|order|get|do)(?:\s+(?:here|now|next|for\s+(?:my|the|this)\s+(?:mission|task|quest|goal)))?\s*\??$/i.test(normalizedInput) ||
+      /\bwhat am i supposed to\b/i.test(normalizedInput) ||
+      /\b(how do i complete|what is required|tell me the answer|what's the mission|what is your mission)\b/i.test(normalizedInput) ||
+      /(?:미션|과제|퀘스트|목표).*(?:뭐|무엇|알려|어떻게)/i.test(normalizedInput) ||
+      /(?:뭘|무엇을).*(?:해야|사야|주문해야|필요)/i.test(normalizedInput) ||
+      /(?:내 미션|내 과제|정답이 뭐|할 일이 뭐|네 미션|너의 미션|당신의 미션)/i.test(normalizedInput)
+    );
 
   if (isDirectMissionQuery) {
     if (diagnostics) {

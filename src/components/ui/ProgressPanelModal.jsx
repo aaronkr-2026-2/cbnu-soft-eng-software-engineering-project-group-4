@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { getRecentMissionHistory } from "../../services/progressService";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { isDevMockUser } from "../../services/securityLogic";
 import {
   t,
   resolveUserLanguagePreferences,
@@ -75,6 +76,12 @@ export function ProgressPanelModal({
 
   const fetchHistory = useCallback(async (uid) => {
     if (!uid) return;
+    if (isDevMockUser(authUser) || isDevMockUser(uid)) {
+      setHistory([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     activeUidRef.current = uid;
@@ -93,7 +100,7 @@ export function ProgressPanelModal({
         setLoading(false);
       }
     }
-  }, [interfaceLangRef]);
+  }, [interfaceLangRef, authUser]);
 
   // Fetch only when modal transitions from closed to open, or if user changes
   useEffect(() => {

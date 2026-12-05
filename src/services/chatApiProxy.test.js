@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 
 import handler, {
   ALLOWED_MODEL,
+  MAX_SYSTEM_PROMPT_LENGTH,
+  MAX_DIALOGUE_MESSAGE_LENGTH,
+  MAX_EVALUATION_MESSAGE_LENGTH,
   RATE_LIMIT_WINDOW_MS,
   RATE_LIMIT_MAX_REQUESTS,
   validateChatPayload,
@@ -10,7 +13,7 @@ import handler, {
   getClientIp
 } from "../../api/chat.js";
 
-import { requestAIChat } from "./aiChatService.js";
+import { requestAIChat, parseEvaluationJsonResponse } from "./aiChatService.js";
 
 describe("Phase 7.1: Server-Side AI Proxy — Payload & Schema Validation", () => {
   it("enforces allowed model to openai/gpt-oss-120b", () => {
@@ -395,6 +398,154 @@ describe("Phase 7.1: Client Service aiChatService", () => {
         },
         /API error: Too many AI dialogue requests/i
       );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("Issue #3: Unreliable AI API & Evaluation Prompt Length Fixes", () => {
+  it("accepts multi-turn evaluation transcripts above 1500 chars when mode is 'evaluation' without truncating user speech", () => {
+    assert.equal(MAX_SYSTEM_PROMPT_LENGTH, 8000);
+    assert.equal(MAX_DIALOGUE_MESSAGE_LENGTH, 1500);
+    assert.equal(MAX_EVALUATION_MESSAGE_LENGTH, 6000);
+
+    const longTranscript = "Student (Spoken): Hello, could I get two bottles of water and an apple?\nNPC: Sure!\n".repeat(35);
+    assert.ok(longTranscript.length > 2000 && longTranscript.length < 6000);
+
+    const result = validateChatPayload({
+      mode: "evaluation",
+      messages: [
+        { role: "system", content: "You are an expert English Speaking Examiner. Output pure JSON." },
+        { role: "user", content: longTranscript }
+      ],
+      temperature: 0.2,
+      max_tokens: 900
+    });
+
+    assert.equal(result.isValid, true);
+    // Must preserve full user transcript without silent truncation
+    assert.equal(result.sanitized.messages[1].content, longTranscript.trim());
+    // Must strip internal mode field before forwarding to Groq upstream
+    assert.equal("mode" in result.sanitized, false);
+  });
+
+  it("still enforces strict bounds on oversized evaluation payloads (> 6000 chars) and invalid modes", () => {
+    const tooLongEval = validateChatPayload({
+      mode: "evaluation",
+      messages: [{ role: "user", content: "E".repeat(6001) }]
+    });
+    assert.equal(tooLongEval.isValid, false);
+    assert.match(tooLongEval.error, /exceeds maximum length of 6000/i);
+
+    const badMode = validateChatPayload({
+      mode: "unlimited",
+      messages: [{ role: "user", content: "Hello" }]
+    });
+    assert.equal(badMode.isValid, false);
+    assert.match(badMode.error, /Invalid request mode/i);
+  });
+
+  it("forbids secret leakage when upstream returns 401/403 or echoes token patterns", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalKey = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = "gsk_test_mock_secret_value_12345";
+
+    const createMockRes = () => ({
+      statusCode: null,
+      headers: {},
+      body: null,
+      setHeader(k, v) { this.headers[k] = v; return this; },
+      status(code) { this.statusCode = code; return this; },
+      json(data) { this.body = data; return this; }
+    });
+
+    try {
+      // Upstream 401 auth error must return sanitized 502 with zero secret exposure
+      globalThis.fetch = async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: { message: "Invalid API Key: gsk_test_mock_secret_value_12345" } })
+      });
+
+      const res401 = createMockRes();
+      await handler(
+        {
+          method: "POST",
+          headers: { "x-forwarded-for": `auth-err-test-${Date.now()}` },
+          body: { messages: [{ role: "user", content: "Hello" }] }
+        },
+        res401
+      );
+      assert.equal(res401.statusCode, 502);
+      assert.equal(res401.body.error.message, "AI service authentication error on the server.");
+      assert.ok(!JSON.stringify(res401.body).includes("gsk_"));
+
+      // Upstream 500 accidentally echoing key must redact key
+      globalThis.fetch = async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: { message: "Upstream error with Bearer gsk_test_mock_secret_value_12345" } })
+      });
+
+      const res500 = createMockRes();
+      await handler(
+        {
+          method: "POST",
+          headers: { "x-forwarded-for": `redact-test-${Date.now()}` },
+          body: { messages: [{ role: "user", content: "Hello" }] }
+        },
+        res500
+      );
+      assert.equal(res500.statusCode, 502);
+      assert.ok(!JSON.stringify(res500.body).includes("gsk_test_mock_secret"));
+      assert.match(res500.body.error.message, /\[REDACTED\]/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (originalKey === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = originalKey;
+    }
+  });
+
+  it("parses examiner evaluation JSON cleanly even with markdown fences or wrapper text", () => {
+    const fenced = '```json\n{"score": 92, "completed": true, "mistakes": [], "feedback": "Great job!"}\n```';
+    const p1 = parseEvaluationJsonResponse(fenced);
+    assert.equal(p1.score, 92);
+    assert.equal(p1.completed, true);
+
+    const wrapped = 'Here is the evaluation:\n{"score": 85, "completed": true, "mistakes": [], "feedback": "Well done!"}\nThanks!';
+    const p2 = parseEvaluationJsonResponse(wrapped);
+    assert.equal(p2.score, 85);
+
+    assert.throws(() => parseEvaluationJsonResponse(""), /Empty response/i);
+    assert.throws(() => parseEvaluationJsonResponse("not json at all"), /JSON parsing failure/i);
+  });
+
+  it("passes optional mode field through requestAIChat to /api/chat", async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      let capturedBody = null;
+      globalThis.fetch = async (_url, options) => {
+        capturedBody = JSON.parse(options.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: '{"score": 90, "completed": true}' } }] })
+        };
+      };
+
+      await requestAIChat({
+        messages: [
+          { role: "system", content: "Examiner prompt" },
+          { role: "user", content: "Transcript" }
+        ],
+        mode: "evaluation",
+        max_tokens: 900,
+        temperature: 0.2
+      });
+
+      assert.equal(capturedBody.mode, "evaluation");
+      assert.equal(capturedBody.max_tokens, 900);
     } finally {
       globalThis.fetch = originalFetch;
     }

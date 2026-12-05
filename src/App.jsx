@@ -25,7 +25,7 @@ import { AuthScreen } from "./components/auth/AuthScreen";
 import { OnboardingScreen } from "./components/onboarding/OnboardingScreen";
 import { subscribeToAuthState, signOutUser, isUserVerified } from "./services/auth";
 import { createUserProfileIfMissing, updateUserProfile } from "./services/userService";
-import { recordMissionProgress, deriveFacilityName, calculateMissionXP } from "./services/progressService";
+import { recordMissionProgress, deriveFacilityName, calculateMissionXP, calculateProgressUpdate } from "./services/progressService";
 import { getSpeechRecognitionLanguage, processSpeechRecognitionResults } from "./services/speechLogic";
 import {
   buildNPCSystemPrompt,
@@ -51,8 +51,8 @@ import {
 import {
   ITEM_DEFINITIONS,
   DEFAULT_SHOP_3D_ITEMS,
-  addItemToInventory,
-  isItemAlreadyCollected,
+  collectShopItem,
+  returnItemToShelf,
   validateMissionInventory,
   getLocalizedItemName
 } from "./services/inventoryLogic";
@@ -70,12 +70,14 @@ import {
   getLevelName
 } from "./services/i18n";
 import {
+  DEV_MOCK_UID,
   isDevAuthBypassAllowed,
+  isDevMockUser,
   sanitizeUserInputText,
   sanitizePromptInput,
   MAX_CHAT_INPUT_LENGTH
 } from "./services/securityLogic";
-import { requestAIChat } from "./services/aiChatService";
+import { requestAIChat, parseEvaluationJsonResponse } from "./services/aiChatService";
 
 const OUTDOOR_RADIUS = 3.55;
 const OUTDOOR_BASE_PHI = 1.415;
@@ -88,7 +90,8 @@ function App() {
   const [authUser, setAuthUser] = useState(() => {
     if (isDevModeRequested) {
       return {
-        uid: "dev_mock_uid",
+        uid: DEV_MOCK_UID,
+        isDevMock: true,
         email: "dev@languagevillage.test",
         displayName: "Student Explorer",
         emailVerified: true
@@ -100,7 +103,7 @@ function App() {
   const [userProfile, setUserProfile] = useState(() => {
     if (isDevModeRequested) {
       return {
-        uid: "dev_mock_uid",
+        uid: DEV_MOCK_UID,
         displayName: "Student Explorer",
         onboardingCompleted: true,
         learningPreferences: {
@@ -245,9 +248,11 @@ function App() {
     learningLevelRef.current = learningLevel;
   }, [learningLevel]);
   const [itemPrompt, setItemPrompt] = useState(null);
+  const [returnItemPrompt, setReturnItemPrompt] = useState(null);
   const [inventory, setInventory] = useState({});
   const [collectedItemIds, setCollectedItemIds] = useState([]);
   const [pickupToast, setPickupToast] = useState(null);
+  const missionIntroRef = useRef(null);
 
   const inventoryRef = useRef(inventory);
   useEffect(() => {
@@ -362,6 +367,11 @@ function App() {
     exitEvaluationRef.current = exitEvaluation;
   }, [exitEvaluation]);
 
+  const showMissionIntroRef = useRef(showMissionIntro);
+  useEffect(() => {
+    showMissionIntroRef.current = showMissionIntro;
+  }, [showMissionIntro]);
+
   // Global 'M' shortcut: toggle progress panel
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
@@ -377,7 +387,7 @@ function App() {
         if (!authUser || !isUserVerified(authUser) || !userProfile?.learningPreferences) {
           return;
         }
-        if (exitEvaluationRef.current || isSettingsOpenRef.current) {
+        if (exitEvaluationRef.current || isSettingsOpenRef.current || showMissionIntroRef.current) {
           return;
         }
 
@@ -458,7 +468,7 @@ function App() {
       }
     }
 
-    if (authUser?.uid) {
+    if (authUser?.uid && !isDevMockUser(authUser)) {
       await updateUserProfile(authUser.uid, {
         interfaceLanguage: nextInterface,
         learningPreferences: {
@@ -513,7 +523,7 @@ function App() {
       const joystickEl = document.querySelector(".mobile-joystick");
       const actionButtonsEl = document.querySelector(".mobile-action-buttons");
       const isMovementLocked = Boolean(
-        dialogState.isOpen || exitEvaluation || isProgressPanelOpen || isSettingsOpen
+        dialogState.isOpen || exitEvaluation || isProgressPanelOpen || isSettingsOpen || (showMissionIntro && activeMission)
       );
 
       const liveWidth = window.innerWidth;
@@ -558,7 +568,7 @@ function App() {
           : null
       };
     };
-  }, [dialogState.isOpen, exitEvaluation, isProgressPanelOpen, isSettingsOpen, currentLocation]);
+  }, [dialogState.isOpen, exitEvaluation, isProgressPanelOpen, isSettingsOpen, showMissionIntro, activeMission, currentLocation]);
 
   const speakText = (text, npcName = null, ttsSource = "npc_dialogue", initialTrace = null) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -909,8 +919,9 @@ function App() {
           { role: "system", content: systemPrompt },
           ...history
         ],
-        max_tokens: 180,
+        max_tokens: 450,
         temperature: 0.5,
+        mode: "dialogue",
         signal: controller.signal
       });
 
@@ -1101,15 +1112,12 @@ function App() {
       const examinerTargetLang = learningLang === "ko" ? "Korean" : "English";
       const examinerFeedbackLang = uiLang === "ko" ? "Korean" : "English";
 
-      const evaluationSystemPrompt = `You are an expert ${examinerTargetLang} Speaking Examiner evaluating a student's LIVE SPOKEN conversation transcribed via Speech-to-Text (STT).
+      const evaluationSystemPrompt = `You are an expert ${examinerTargetLang} Speaking Examiner evaluating a student's LIVE SPOKEN conversation transcribed via Speech-to-Text (STT). Output pure JSON without markdown.
 
 Location: ${deriveFacilityName(doorType)}
 Target Learning Language: ${examinerTargetLang}
 Assigned Mission Goal: "${missionGoal}"
 Feedback Language: ${examinerFeedbackLang} (All feedback, notes, and explanations MUST be written in natural, fluent ${examinerFeedbackLang}!)
-
-Dialogue Transcript:
-${conversationTranscript}
 
 CRITICAL RULES FOR SPOKEN EVALUATION:
 1. IGNORE CAPITALIZATION AND PUNCTUATION COMPLETELY: The user is speaking via microphone (STT). Ignore lowercase letters and missing periods/commas. NEVER penalize these!
@@ -1133,25 +1141,32 @@ JSON Schema:
   "feedback": "..."
 }`;
 
-      let rawReply = await requestAIChat({
-        messages: [
-          {
-            role: "system",
-            content: `You are a JSON-only generating assistant for spoken ${examinerTargetLang} analysis. Output pure JSON without markdown.`
-          },
-          {
-            role: "user",
-            content: evaluationSystemPrompt
-          }
-        ],
-        temperature: 0.2,
-        max_tokens: 600
-      });
+      const evalController = new AbortController();
+      const evalTimeoutId = setTimeout(() => evalController.abort(), 15000);
 
-      if (!rawReply) throw new Error("Empty response received from evaluation model");
+      let rawReply;
+      try {
+        rawReply = await requestAIChat({
+          messages: [
+            {
+              role: "system",
+              content: evaluationSystemPrompt
+            },
+            {
+              role: "user",
+              content: `Evaluate the following spoken dialogue transcript according to the examiner rules:\n\n${conversationTranscript}`
+            }
+          ],
+          temperature: 0.2,
+          max_tokens: 900,
+          mode: "evaluation",
+          signal: evalController.signal
+        });
+      } finally {
+        clearTimeout(evalTimeoutId);
+      }
 
-      rawReply = rawReply.replace(/```json/gi, "").replace(/```/g, "").trim();
-      const parsed = JSON.parse(rawReply);
+      const parsed = parseEvaluationJsonResponse(rawReply);
 
       const defaultSummary = uiLang === "ko" ? "대화 분석이 완료되었습니다." : "Conversation evaluation completed.";
       let finalScore = typeof parsed.score === "number" ? parsed.score : 70;
@@ -1177,6 +1192,20 @@ JSON Schema:
           finalFeedback += uiLang === "ko"
             ? " (상황에 맞는 물품 선택과 대화가 더 필요합니다)."
             : " (Further exploration of items and contextual conversation is needed).";
+        } else if (invValidation.hasExtraItems) {
+          finalCompleted = false;
+          const extraDesc = invValidation.excessList
+            .map((it) => (uiLang === "ko" ? `${it.displayName} ${it.excess}개` : `${it.excess} ${it.displayName}`))
+            .join(", ");
+          finalMistakes.push(
+            uiLang === "ko"
+              ? `필요한 수량보다 초과된 물품이 가방에 있습니다: ${extraDesc}. 불필요한 물품은 선반에 돌려놓아 주세요.`
+              : `You have extra items in your backpack: ${extraDesc}. Return extra items to the shelf.`
+          );
+          finalScore = Math.min(finalScore, 75);
+          finalFeedback += uiLang === "ko"
+            ? " (초과된 물품을 선반에 돌려놓고 다시 시도해 보세요)."
+            : " (Try returning extra items to the shelf so your backpack matches the exact request).";
         } else {
           finalFeedback += uiLang === "ko"
             ? " (상황에 어울리는 물품을 알맞게 고르고 훌륭하게 소통했습니다)."
@@ -1227,7 +1256,7 @@ JSON Schema:
       playerRef.current.position.set(9.5, 0, 3.8);
     } else if (doorType === "Exit Hospital") {
       setCurrentLocation("outside");
-      playerRef.current.position.set(-8.0, 0, 13.0);
+      playerRef.current.position.set(-8.0, 0, 12.7);
     } else if (doorType === "Exit Bank") {
       setCurrentLocation("outside");
       playerRef.current.position.set(-23.0, 0, 3.8);
@@ -1236,7 +1265,7 @@ JSON Schema:
       playerRef.current.position.set(19.8, 0, 3.8);
     } else if (doorType === "Exit Police Station") {
       setCurrentLocation("outside");
-      playerRef.current.position.set(5.0, 0, 13.0);
+      playerRef.current.position.set(5.0, 0, 12.7);
     } else if (doorType === "Exit Language School") {
       setCurrentLocation("outside");
       playerRef.current.position.set(-22.0, 0, 32.8);
@@ -1327,7 +1356,34 @@ JSON Schema:
         ? Intl.DateTimeFormat().resolvedOptions().timeZone
         : null;
 
-    if (uid && evaluationData) {
+    if (uid && evaluationData && isDevMockUser(authUser)) {
+      // Local dev preview (?dev=true) has no Firebase Auth session matching dev_mock_uid.
+      // Update in-memory preview stats only and never fire an unauthorized Firestore write.
+      const facility = deriveFacilityName(
+        evaluationData.doorType || missionData.facility,
+        missionData.title
+      );
+      const localProgress = calculateProgressUpdate(userProfile || {}, {
+        completed: evaluationData.completed,
+        score: evaluationData.score,
+        facility,
+        timeZone: userTimeZone,
+        now: new Date()
+      });
+      if (isMountedRef.current) {
+        setUserProfile((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            stats: {
+              ...(prev.stats || {}),
+              ...(localProgress.updatedStats || {})
+            },
+            streak: localProgress.updatedStreak || prev.streak || { current: 0, longest: 0, lastActiveDate: null }
+          };
+        });
+      }
+    } else if (uid && evaluationData) {
 
       try {
         const result = await recordMissionProgress(uid, missionData, evaluationData, attemptId, userTimeZone);
@@ -1393,8 +1449,11 @@ JSON Schema:
       setActiveMission(null);
       setShowMissionIntro(false);
       setInventory({});
+      inventoryRef.current = {};
       setCollectedItemIds([]);
+      collectedItemIdsRef.current = [];
       setItemPrompt(null);
+      setReturnItemPrompt(null);
     }
     isSavingProgressRef.current = false;
 
@@ -1408,7 +1467,7 @@ JSON Schema:
   const handleRetrySaveProgress = async () => {
     if (isSavingProgressRef.current || !failedAttemptRef.current) return;
     const { uid, mission, evaluation, attemptId } = failedAttemptRef.current;
-    if (!uid || !evaluation || !attemptId) return;
+    if (!uid || !evaluation || !attemptId || isDevMockUser(uid) || isDevMockUser(authUser)) return;
 
     isSavingProgressRef.current = true;
     if (isMountedRef.current) {
@@ -1521,6 +1580,36 @@ JSON Schema:
   useFocusTrap(dialogWindowRef, dialogState.isOpen, closeDialog, {
     initialFocusSelector: 'input[name="chatInput"]'
   });
+
+  // Issue #4: Mission Intro popup focus trapping & keyboard interaction (Enter / Space accept, Escape dismiss)
+  const isMissionIntroOpen = Boolean(showMissionIntro && activeMission && !dialogState.isOpen && !exitEvaluation);
+  useFocusTrap(missionIntroRef, isMissionIntroOpen, () => setShowMissionIntro(false), {
+    initialFocusSelector: 'button[data-mission-start="true"]'
+  });
+
+  useEffect(() => {
+    if (!isMissionIntroOpen) return;
+
+    const handleMissionIntroKeyDown = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter" || e.key === " " || e.code === "Space") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowMissionIntro(false);
+        return;
+      }
+      if (e.key === "Escape" || e.code === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowMissionIntro(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleMissionIntroKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleMissionIntroKeyDown, true);
+    };
+  }, [isMissionIntroOpen]);
 
   // STT Lifecycle & Session Tracking
 
@@ -1802,19 +1891,23 @@ JSON Schema:
     }
   };
 
-  // Handle item pickup (E)
+  // Handle item pickup (E) - atomic & idempotent (prevents duplicates on rapid double-press/tap)
   const handlePickupItem = (item) => {
-    if (!item) return;
-    if (isItemAlreadyCollected(collectedItemIdsRef.current, item.instanceId)) {
+    if (!item || showMissionIntroRef.current) return;
+    const result = collectShopItem({
+      inventory: inventoryRef.current,
+      collectedItemIds: collectedItemIdsRef.current,
+      item
+    });
+
+    if (!result.success) {
       return;
     }
 
-    setCollectedItemIds((prev) => {
-      if (prev.includes(item.instanceId)) return prev;
-      return [...prev, item.instanceId];
-    });
-
-    setInventory((prev) => addItemToInventory(prev, item));
+    collectedItemIdsRef.current = result.collectedItemIds;
+    inventoryRef.current = result.inventory;
+    setCollectedItemIds(result.collectedItemIds);
+    setInventory(result.inventory);
 
     const def = ITEM_DEFINITIONS[item.itemId];
     const itemName = getLocalizedItemName(item.itemId, interfaceLanguage) || def?.displayName || item.name || "Item";
@@ -1824,6 +1917,46 @@ JSON Schema:
     }
     setPickupToast({
       text: `${def?.icon || "📦"} ${itemName} (+1)`,
+      kind: "pickup",
+      time: Date.now()
+    });
+    pickupToastTimeoutRef.current = setTimeout(() => {
+      setPickupToast(null);
+    }, 2400);
+  };
+
+  // Issue #5: Handle returning 1 unit of an item from inventory back to the Shop shelf (R / Backpack button / Mobile)
+  const handleReturnItem = (itemId, instanceId = null) => {
+    if (!itemId || currentLocation !== "Shop" || dialogState.isOpen || exitEvaluation || showMissionIntroRef.current) {
+      return;
+    }
+
+    const result = returnItemToShelf({
+      inventory: inventoryRef.current,
+      collectedItemIds: collectedItemIdsRef.current,
+      itemId,
+      instanceId,
+      shopItems: DEFAULT_SHOP_3D_ITEMS
+    });
+
+    if (!result.success) {
+      return;
+    }
+
+    collectedItemIdsRef.current = result.collectedItemIds;
+    inventoryRef.current = result.inventory;
+    setCollectedItemIds(result.collectedItemIds);
+    setInventory(result.inventory);
+
+    const def = ITEM_DEFINITIONS[itemId];
+    const itemName = getLocalizedItemName(itemId, interfaceLanguage) || def?.displayName || itemId;
+
+    if (pickupToastTimeoutRef.current) {
+      clearTimeout(pickupToastTimeoutRef.current);
+    }
+    setPickupToast({
+      text: t("inventory.returnToast", { icon: def?.icon || "📦", name: itemName }, interfaceLanguage),
+      kind: "return",
       time: Date.now()
     });
     pickupToastTimeoutRef.current = setTimeout(() => {
@@ -1833,13 +1966,16 @@ JSON Schema:
 
   // Door interaction (E)
   const handleInteractDoor = () => {
-    if (!doorPrompt || dialogState.isOpen || isEvaluatingRef.current || exitEvaluation) return;
+    if (!doorPrompt || dialogState.isOpen || isEvaluatingRef.current || exitEvaluation || showMissionIntroRef.current) return;
 
     if (doorPrompt === "Shop Door") {
       setCurrentLocation("Shop");
       setInventory({});
+      inventoryRef.current = {};
       setCollectedItemIds([]);
+      collectedItemIdsRef.current = [];
       setItemPrompt(null);
+      setReturnItemPrompt(null);
       if (playerRef.current) {
         playerRef.current.position.set(0, 0, 1.5);
         playerRef.current.rotation.y = Math.PI;
@@ -2027,6 +2163,7 @@ JSON Schema:
 
   // NPC bilan suhbat bosilganda (F)
   const handleInteractNPC = () => {
+    if (showMissionIntroRef.current || exitEvaluation) return;
     const currentLearningLang = learningLanguageRef.current || learningLanguage;
     const plan = handleNPCInteraction({
       npcPrompt,
@@ -2073,7 +2210,7 @@ JSON Schema:
   };
 
   const handleMobileInteract = () => {
-    if (dialogState.isOpen || exitEvaluation || isEvaluatingRef.current) return;
+    if (dialogState.isOpen || exitEvaluation || isEvaluatingRef.current || showMissionIntroRef.current) return;
     if (itemPrompt) {
       handlePickupItem(itemPrompt);
     } else if (doorPrompt) {
@@ -2082,7 +2219,7 @@ JSON Schema:
   };
 
   const handleMobileTalk = () => {
-    if (exitEvaluation) return;
+    if (exitEvaluation || showMissionIntroRef.current) return;
     handleInteractNPC();
   };
 
@@ -2278,15 +2415,19 @@ JSON Schema:
         cameraAnglesRef={cameraAnglesRef}
         currentLocation={currentLocation}
         isDialogOpen={dialogState.isOpen}
-        hasModalOpen={Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen)}
+        hasModalOpen={Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen || isMissionIntroOpen)}
+        hasActiveInteractPrompt={Boolean(doorPrompt || itemPrompt)}
         isTalking={dialogState.status === "speaking"}
         shopItems={DEFAULT_SHOP_3D_ITEMS}
         collectedItemIds={collectedItemIds}
+        inventory={inventory}
         onPickupItem={handlePickupItem}
-        onPromptChange={({ door, npc, item }) => {
+        onReturnItem={handleReturnItem}
+        onPromptChange={({ door, npc, item, returnItem }) => {
           setDoorPrompt(door);
           setNpcPrompt(npc);
           setItemPrompt(item);
+          setReturnItemPrompt(returnItem || null);
         }}
         onInteractDoor={handleInteractDoor}
         onInteractNPC={handleInteractNPC}
@@ -2305,7 +2446,7 @@ JSON Schema:
             }}
             disabled={
               dialogState.isOpen ||
-              Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen)
+              Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen || isMissionIntroOpen)
             }
             size={device.height <= 480 && device.isLandscape ? 116 : 140}
             knobSize={device.height <= 480 && device.isLandscape ? 46 : 54}
@@ -2314,13 +2455,15 @@ JSON Schema:
             doorPrompt={doorPrompt}
             npcPrompt={npcPrompt}
             itemPrompt={itemPrompt}
+            returnItemPrompt={returnItemPrompt}
             onInteract={handleMobileInteract}
+            onReturnItem={handleReturnItem}
             onTalk={handleMobileTalk}
             onToggleStats={handleMobileStats}
             onRecenterCamera={handleMobileRecenterCamera}
             disabled={
               dialogState.isOpen ||
-              Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen)
+              Boolean(exitEvaluation || isProgressPanelOpen || isSettingsOpen || isMissionIntroOpen)
             }
             interfaceLanguage={interfaceLanguage}
           />
@@ -2332,11 +2475,11 @@ JSON Schema:
         <div className="controls-hint-bar">
           {interfaceLanguage === "ko" ? (
             <span>
-              🖱️ <strong>마우스 드래그:</strong> 시점 전환 | ⌨️ <strong>WASD:</strong> 이동 | 🚪 <strong>E:</strong> 출입 / 결과 | 💬 <strong>F:</strong> 대화 | 📊 <strong>M:</strong> 통계
+              🖱️ <strong>마우스 드래그:</strong> 시점 전환 | ⌨️ <strong>WASD:</strong> 이동 | 🚪 <strong>E:</strong> 출입 / 획득{currentLocation === "Shop" ? <> | ↩️ <strong>R:</strong> 반납</> : null} | 💬 <strong>F:</strong> 대화 | 📊 <strong>M:</strong> 통계
             </span>
           ) : (
             <span>
-              🖱️ <strong>Mouse Drag:</strong> Look Around | ⌨️ <strong>WASD:</strong> Move | 🚪 <strong>E:</strong> Enter / Exit | 💬 <strong>F:</strong> Talk | 📊 <strong>M:</strong> Stats
+              🖱️ <strong>Mouse Drag:</strong> Look Around | ⌨️ <strong>WASD:</strong> Move | 🚪 <strong>E:</strong> Enter / Pick Up{currentLocation === "Shop" ? <> | ↩️ <strong>R:</strong> Return</> : null} | 💬 <strong>F:</strong> Talk | 📊 <strong>M:</strong> Stats
             </span>
           )}
         </div>
@@ -2576,28 +2719,56 @@ JSON Schema:
                 {t("hud.backpackEmpty", {}, interfaceLanguage)}
               </div>
             ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "4px" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "5px", marginTop: "4px" }}>
                 {Object.entries(inventory).map(([itemId, qty]) => {
                   const def = ITEM_DEFINITIONS[itemId];
                   const localizedName = getLocalizedItemName(itemId, interfaceLanguage) || def?.displayName || itemId;
                   return (
                     <div
                       key={itemId}
+                      data-inventory-item={itemId}
                       style={{
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
+                        gap: "6px",
                         fontSize: "12px",
-                        padding: "4px 8px",
+                        padding: "5px 8px",
                         borderRadius: "6px",
                         background: "rgba(255, 255, 255, 0.05)",
                         border: "1px solid rgba(255, 255, 255, 0.08)"
                       }}
                     >
-                      <span>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
                         {def?.icon || "📦"} {localizedName}
                       </span>
-                      <strong style={{ color: "#38bdf8" }}>×{qty}</strong>
+                      <strong style={{ color: "#38bdf8", flexShrink: 0 }}>×{qty}</strong>
+                      <button
+                        type="button"
+                        data-return-item={itemId}
+                        onClick={() => handleReturnItem(itemId)}
+                        disabled={dialogState.isOpen || Boolean(exitEvaluation) || isMissionIntroOpen}
+                        title={t("hud.returnBtnTitle", { item: localizedName }, interfaceLanguage)}
+                        aria-label={t("hud.returnBtnTitle", { item: localizedName }, interfaceLanguage)}
+                        style={{
+                          background: "rgba(245, 158, 11, 0.2)",
+                          border: "1px solid rgba(245, 158, 11, 0.55)",
+                          color: "#fcd34d",
+                          borderRadius: "5px",
+                          padding: "3px 6px",
+                          minHeight: "26px",
+                          fontSize: "10.5px",
+                          fontWeight: "700",
+                          cursor: "pointer",
+                          flexShrink: 0,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "2px"
+                        }}
+                      >
+                        <span>↩</span>
+                        <span>{t("hud.returnBtn", {}, interfaceLanguage)}</span>
+                      </button>
                     </div>
                   );
                 })}
@@ -2607,7 +2778,7 @@ JSON Schema:
         </div>
       )}
 
-      {/* Pickup Toast Notification */}
+      {/* Pickup / Return Toast Notification */}
       {pickupToast && !exitEvaluation && (
         <div
           style={{
@@ -2615,7 +2786,7 @@ JSON Schema:
             top: "20px",
             left: "50%",
             transform: "translateX(-50%)",
-            background: "rgba(34, 197, 94, 0.95)",
+            background: pickupToast.kind === "return" ? "rgba(217, 119, 6, 0.95)" : "rgba(34, 197, 94, 0.95)",
             color: "white",
             padding: "8px 18px",
             borderRadius: "20px",
@@ -2628,13 +2799,13 @@ JSON Schema:
             gap: "6px"
           }}
         >
-          <span>✓</span>
+          <span>{pickupToast.kind === "return" ? "↩" : "✓"}</span>
           <span>{pickupToast.text}</span>
         </div>
       )}
 
       {/* Item Pickup prompt (E / Tap) */}
-      {itemPrompt && !dialogState.isOpen && !exitEvaluation && (
+      {itemPrompt && !dialogState.isOpen && !exitEvaluation && !isMissionIntroOpen && (
         <button
           type="button"
           className="interaction-prompt-btn"
@@ -2668,8 +2839,46 @@ JSON Schema:
         </button>
       )}
 
+      {/* Return Item to Shelf prompt (R / Tap) when standing near an empty shelf slot */}
+      {returnItemPrompt && !dialogState.isOpen && !exitEvaluation && !isMissionIntroOpen && (
+        <button
+          type="button"
+          className="interaction-prompt-btn"
+          data-return-prompt="true"
+          onClick={() => handleReturnItem(returnItemPrompt.itemId, returnItemPrompt.instanceId)}
+          style={{
+            bottom: itemPrompt ? "calc(var(--sab, 0px) + 132px)" : undefined,
+            borderColor: "rgba(245, 158, 11, 0.7)"
+          }}
+          title={
+            showMobileControls
+              ? (interfaceLanguage === "ko" ? "아이템 선반에 돌려놓기" : "Put item back on shelf")
+              : (interfaceLanguage === "ko" ? "선반에 돌려놓기 (터치 또는 R)" : "Put back on shelf (Tap or R)")
+          }
+        >
+          <span style={{ fontSize: "18px" }}>↩️</span>
+          {showMobileControls ? (
+            <span>
+              {interfaceLanguage === "ko" ? (
+                <>터치: <strong>{getLocalizedItemName(returnItemPrompt.itemId, interfaceLanguage) || returnItemPrompt.label}</strong> 선반에 돌려놓기</>
+              ) : (
+                <>Tap to put back <strong>{getLocalizedItemName(returnItemPrompt.itemId, interfaceLanguage) || returnItemPrompt.label}</strong></>
+              )}
+            </span>
+          ) : (
+            <span>
+              {interfaceLanguage === "ko" ? (
+                <><strong style={{ color: "#fbbf24" }}>R</strong> / 클릭: <strong>{getLocalizedItemName(returnItemPrompt.itemId, interfaceLanguage) || returnItemPrompt.label}</strong> 선반에 돌려놓기</>
+              ) : (
+                <>Press <strong style={{ color: "#fbbf24" }}>R</strong> or Tap to put back <strong>{getLocalizedItemName(returnItemPrompt.itemId, interfaceLanguage) || returnItemPrompt.label}</strong></>
+              )}
+            </span>
+          )}
+        </button>
+      )}
+
       {/* Door interaction prompt (E / Tap) */}
-      {doorPrompt && !itemPrompt && !dialogState.isOpen && !exitEvaluation && (
+      {doorPrompt && !itemPrompt && !returnItemPrompt && !dialogState.isOpen && !exitEvaluation && !isMissionIntroOpen && (
         <button
           type="button"
           className="interaction-prompt-btn"
@@ -2695,14 +2904,17 @@ JSON Schema:
 
 
       {/* Active Mission Intro Modal */}
-      {showMissionIntro && activeMission && !dialogState.isOpen && !exitEvaluation && (
+      {isMissionIntroOpen && (
         <div
+          ref={missionIntroRef}
+          tabIndex="-1"
           role="dialog"
           aria-modal="true"
-          className="modal-scrollable"
+          aria-labelledby="mission-intro-title"
+          className="modal-scrollable mission-intro-modal"
           style={{
             position: "absolute",
-            zIndex: 25,
+            zIndex: 35,
             top: "50%",
             left: "50%",
             transform: "translate(-50%, -50%)",
@@ -2725,7 +2937,7 @@ JSON Schema:
           </div>
 
           {/* Title */}
-          <h2 style={{ margin: "0 0 12px 0", fontSize: "21px", color: "#ffffff", fontWeight: "800" }}>
+          <h2 id="mission-intro-title" style={{ margin: "0 0 12px 0", fontSize: "21px", color: "#ffffff", fontWeight: "800" }}>
             {activeMission.title}
           </h2>
 
@@ -2781,6 +2993,7 @@ JSON Schema:
           {/* Action Button */}
           <button
             type="button"
+            data-mission-start="true"
             onClick={() => setShowMissionIntro(false)}
             style={{
               width: "100%",
@@ -2798,12 +3011,24 @@ JSON Schema:
             }}
           >
             {interfaceLanguage === "ko" ? "미션 시작하기" : "Start Mission"}
+            {!showMobileControls && (
+              <span style={{ fontSize: "12px", fontWeight: "500", opacity: 0.85, marginLeft: "6px" }}>
+                (Enter / Space)
+              </span>
+            )}
           </button>
+          {!showMobileControls && (
+            <div style={{ marginTop: "8px", fontSize: "11px", color: "#94a3b8" }}>
+              {interfaceLanguage === "ko"
+                ? "Enter / Space로 시작 • Esc로 닫기"
+                : "Press Enter or Space to continue • Esc to dismiss"}
+            </div>
+          )}
         </div>
       )}
 
       {/* NPC Proximity Prompt (F / Tap) */}
-      {npcPrompt && !itemPrompt && !dialogState.isOpen && !exitEvaluation && (
+      {npcPrompt && !itemPrompt && !returnItemPrompt && !dialogState.isOpen && !exitEvaluation && !isMissionIntroOpen && (
         <button
           type="button"
           className="interaction-prompt-btn"
