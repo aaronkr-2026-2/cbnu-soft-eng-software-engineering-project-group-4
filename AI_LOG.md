@@ -23,3 +23,18 @@ Every time you update your project, please make a note of what you did in the `A
 **What I changed or rejected, and why:** I removed the sudden freezing/stopping issue and shortened the code to make it more concise and organized.
 
 **Something the AI got wrong that I had to catch:** Nothing significant.
+
+
+---
+
+## Local setup guide — 10.12.2026
+
+**Tool(s) used:** OpenAI Codex.
+
+**What I asked for:** Find one improvement for the peer-project homework and verify it.
+
+**What I kept as-is:** Application code and dependency versions.
+
+**What I changed or rejected, and why:** Added a README quick start because the original README provided a live link without local setup instructions. Checked the commands using the dependency lockfile and the production build.
+
+**Something the AI got wrong that I had to catch:** No incorrect setup step was found during verification.
